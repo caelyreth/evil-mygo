@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"math/bits"
 	"runtime"
 	"slices"
@@ -871,7 +872,11 @@ func (rt *engine) pointerUp(button, clicks int, canceled bool) {
 		ed.release()
 	}
 	inside := rt.contains(s, Rect{s.x, s.y, s.w, s.h}, rt.pointerX, rt.pointerY)
-	if inside && s.flags&flagDisabled == 0 && !canceled {
+	// An element that went on while pressed, the pointer still where it
+	// went down, as a control gliding to its place after a change, is
+	// still what is clicked: a click is where the pointer went.
+	still := math.Hypot(float64(rt.pointerX-s.drag.ox), float64(rt.pointerY-s.drag.oy)) < clickSlop
+	if (inside || still) && s.flags&flagDisabled == 0 && !canceled {
 		switch button {
 		case 0:
 			if s.dragRec.dragged(rt, s) {
@@ -898,6 +903,10 @@ func (rt *engine) pointerUp(button, clicks int, canceled bool) {
 	rt.setHover(rt.hitChain(rt.pointerX, rt.pointerY))
 	rt.requestFrame()
 }
+
+// clickSlop is how far, in DIPs, a pointer may go from where it pressed
+// and its release still be the press's click wherever the element went.
+const clickSlop = 4
 
 // applyRelease gives s what the release of its press does, as frames see
 // it. A press that came since the release keeps it pressed.

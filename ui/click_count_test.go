@@ -381,3 +381,35 @@ func TestPressOfElementGoneReleases(t *testing.T) {
 		tt.rt.close()
 	}
 }
+
+// A control that glides on while it is pressed, the pointer held still
+// where it went down, is still clicked: a click is where the pointer went,
+// not where the control went. The pointer carried off it clicks nothing.
+func TestAControlMovedUnderAStillPointerIsClicked(t *testing.T) {
+	top, clicks := float32(10), 0
+	tt := NewTester(func(c *Context) {
+		Box(c).Size(200, 200).Children(func() {
+			if Button(c.Key("x"), "X").Absolute().Left(10).Top(top).Size(16, 16).Clicked() {
+				clicks++
+			}
+		})
+	}, 200, 200)
+	defer tt.rt.close()
+	tt.Frame()
+	tt.Press(18, 18)
+	top = 30
+	tt.Frame()
+	tt.Release(18, 18)
+	tt.Frame()
+	if clicks != 1 {
+		t.Fatalf("a control moved from under a still pointer got %d clicks, want 1", clicks)
+	}
+	top = 10
+	tt.Frame()
+	tt.Press(18, 18)
+	tt.Release(18, 60)
+	tt.Frame()
+	if clicks != 1 {
+		t.Fatal("a press carried off the control clicked it")
+	}
+}
