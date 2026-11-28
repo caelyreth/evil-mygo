@@ -1128,8 +1128,13 @@ func openBundle(args []string) bool {
 }
 
 // cleanUpdateLeftovers removes stale .update-* staging folders (on all OSes),
-// Windows/Linux .old-* leftovers, and expired .part downloads.
+// Windows/Linux .old-* leftovers, and expired .part downloads. Only a build
+// with updates configured can own such entries, so a build without updates
+// touches nothing.
 func cleanUpdateLeftovers() {
+	if packageUpdateFeed == "" || packageUpdateKeys == "" {
+		return
+	}
 	now := time.Now()
 	if runtime.GOOS != "darwin" {
 		dirs := map[string]bool{}
@@ -1139,10 +1144,13 @@ func cleanUpdateLeftovers() {
 		if target, err := installTarget(); err == nil {
 			dirs[target] = true
 		}
+		pid := os.Getpid()
 		for dir := range dirs {
 			olds, _ := filepath.Glob(filepath.Join(dir, ".*.old-*"))
 			for _, p := range olds {
-				_ = os.RemoveAll(p)
+				if isUpdateLeftover(filepath.Base(p), pid) {
+					_ = os.RemoveAll(p)
+				}
 			}
 		}
 	}
@@ -1445,4 +1453,23 @@ func (p *progressReader) Read(b []byte) (int, error) {
 		p.fn(min(cur, p.total), p.total)
 	}
 	return n, err
+}
+
+// isUpdateLeftover reports whether name is one that swapFiles gives an
+// entry it moves aside, .<name>.old-<pid>, of a process other than pid.
+func isUpdateLeftover(name string, pid int) bool {
+	i := strings.LastIndex(name, ".old-")
+	if i < 2 || name[0] != '.' {
+		return false
+	}
+	digits := name[i+len(".old-"):]
+	if digits == "" || len(digits) > 10 {
+		return false
+	}
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return digits != strconv.Itoa(pid)
 }

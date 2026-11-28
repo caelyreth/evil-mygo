@@ -14,3 +14,5 @@ func linkNotificationImages() { win.LinkNotificationImages() }
 func linkMenuIcons() { win.LinkMenuIcons() }
 
 func linkThumbBars() { win.LinkThumbBars() }
+
+func linkBadges() { win.LinkBadges() }
