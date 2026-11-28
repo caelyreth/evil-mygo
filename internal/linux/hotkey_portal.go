@@ -107,7 +107,7 @@ func (b *Backend) syncShortcuts() error {
 		// portal had it; portals before 1.17 pass them on.
 		vardictEntry("shortcuts", p.list()),
 	}
-	err := portalRequest(shortcutsPortal, "CreateSession", nil, options, func(code uint32, results ptr) {
+	_, err := portalRequest(shortcutsPortal, "CreateSession", nil, options, func(code uint32, results ptr) {
 		session := vardictString(results, "session_handle")
 		if code != 0 || session == "" {
 			p.busy = false
@@ -144,7 +144,7 @@ func (b *Backend) syncShortcuts() error {
 func (b *Backend) bindShortcuts() error {
 	p := &b.portal
 	args := []ptr{gVariantNewObjectPath(cs(p.session)), p.list(), gVariantNewString(cs(b.portalParent()))}
-	return portalRequest(shortcutsPortal, "BindShortcuts", args, nil, func(code uint32, results ptr) {
+	_, err := portalRequest(shortcutsPortal, "BindShortcuts", args, nil, func(code uint32, results ptr) {
 		p.busy = false
 		if code != 0 {
 			// KDE answers so when the user declined every shortcut.
@@ -163,6 +163,7 @@ func (b *Backend) bindShortcuts() error {
 			}
 		}
 	})
+	return err
 }
 
 // portalParent identifies to a portal the window its dialog shows over: the

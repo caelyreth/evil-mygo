@@ -7,13 +7,195 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
 )
 
 type dialogs struct{ b *Backend }
 
-const gtkResponseAccept = -3
+const (
+	gtkResponseAccept = -3
+	fileChooserPortal = "org.freedesktop.portal.FileChooser"
+)
+
+type portalDialog struct{ abort func() }
+
+type portalFileReq struct {
+	defaultPath string
+	buttonLabel string
+	filters     []platform.FileFilter
+	multiple    bool
+	directory   bool
+	save        bool
+}
+
+func portalDefaultPath(defaultPath string, save bool) (folder, name string) {
+	if defaultPath == "" {
+		return "", ""
+	}
+	isDir := strings.HasSuffix(defaultPath, string(filepath.Separator))
+	if !isDir {
+		if st, err := os.Stat(defaultPath); err == nil && st.IsDir() {
+			isDir = true
+		}
+	}
+	dir := defaultPath
+	if !isDir {
+		if save {
+			name = filepath.Base(defaultPath)
+		}
+		if !strings.ContainsRune(defaultPath, filepath.Separator) {
+			return "", name
+		}
+		dir = filepath.Dir(defaultPath)
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs, name
+	}
+	return dir, name
+}
+
+func portalFilters(filters []platform.FileFilter) ptr {
+	var items []ptr
+	for _, f := range filters {
+		var rules []ptr
+		for _, e := range f.Extensions {
+			e = strings.TrimPrefix(e, ".")
+			if e == "" {
+				continue
+			}
+			if e == "*" {
+				rules = append(rules, tuple(gVariantNewUint32(0), gVariantNewString(cs("*"))))
+				continue
+			}
+			rules = append(rules, tuple(gVariantNewUint32(0), gVariantNewString(cs("*."+e))))
+			if up := strings.ToUpper(e); up != e {
+				rules = append(rules, tuple(gVariantNewUint32(0), gVariantNewString(cs("*."+up))))
+			}
+		}
+		for _, m := range f.MIMETypes {
+			if m != "" {
+				rules = append(rules, tuple(gVariantNewUint32(1), gVariantNewString(cs(m))))
+			}
+		}
+		if len(rules) == 0 {
+			continue
+		}
+		name := f.Name
+		if name == "" {
+			name = strings.Join(append(slices.Clip(f.Extensions), f.MIMETypes...), ", ")
+		}
+		items = append(items, tuple(
+			gVariantNewString(cs(name)),
+			gVariantNewArray(0, unsafe.Pointer(&rules[0]), uintptr(len(rules))),
+		))
+	}
+	if len(items) == 0 {
+		return 0
+	}
+	return gVariantNewArray(0, unsafe.Pointer(&items[0]), uintptr(len(items)))
+}
+
+func (r portalFileReq) options(modal bool) []ptr {
+	opts := []ptr{vardictEntry("modal", gVariantNewBoolean(modal))}
+	if r.buttonLabel != "" {
+		opts = append(opts, vardictEntry("accept_label", gVariantNewString(cs(r.buttonLabel))))
+	}
+	if r.multiple {
+		opts = append(opts, vardictEntry("multiple", gVariantNewBoolean(true)))
+	}
+	if r.directory {
+		opts = append(opts, vardictEntry("directory", gVariantNewBoolean(true)))
+	} else if f := portalFilters(r.filters); f != 0 {
+		opts = append(opts, vardictEntry("filters", f))
+	}
+	folder, name := portalDefaultPath(r.defaultPath, r.save)
+	if name != "" {
+		opts = append(opts, vardictEntry("current_name", gVariantNewString(cs(name))))
+	}
+	if folder != "" {
+		opts = append(opts, vardictEntry("current_folder", gVariantNewBytestring(cs(folder))))
+	}
+	return opts
+}
+
+func portalURIs(results ptr) []string {
+	uris := gVariantLookupValue(results, cs("uris"), 0)
+	if uris == 0 {
+		return nil
+	}
+	defer gVariantUnref(uris)
+	if goStr(gVariantGetTypeString(uris)) != "as" {
+		return nil
+	}
+	n := gVariantNChildren(uris)
+	paths := make([]string, 0, n)
+	for i := uintptr(0); i < n; i++ {
+		child := gVariantGetChildValue(uris, i)
+		uri := goStr(gVariantGetString(child, nil))
+		gVariantUnref(child)
+		if p := takeStr(gFilenameFromURI(uri, 0, 0)); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
+func (d dialogs) portalFileChooser(parent platform.Window, method, title string, req portalFileReq, onPaths func([]string), fallback func()) {
+	var (
+		done     bool
+		handle   string
+		unexport func()
+	)
+	dlg := &portalDialog{}
+	release := func() {
+		if unexport != nil {
+			unexport()
+			unexport = nil
+		}
+		d.b.portalDialogs = slices.DeleteFunc(d.b.portalDialogs, func(x *portalDialog) bool { return x == dlg })
+	}
+	dlg.abort = func() {
+		if done {
+			return
+		}
+		done = true
+		release()
+		portalCloseRequest(handle)
+		onPaths(nil)
+	}
+	d.b.portalDialogs = append(d.b.portalDialogs, dlg)
+	d.b.exportPortalParent(parent, func(parentID string, cleanup func()) {
+		if done {
+			if cleanup != nil {
+				cleanup()
+			}
+			return
+		}
+		unexport = cleanup
+		args := []ptr{gVariantNewString(cs(parentID)), gVariantNewString(cs(title))}
+		h, err := portalRequest(fileChooserPortal, method, args, req.options(parentID != ""), func(code uint32, results ptr) {
+			if done {
+				return
+			}
+			done = true
+			release()
+			if code != 0 {
+				onPaths(nil)
+				return
+			}
+			onPaths(portalURIs(results))
+		})
+		if err != nil {
+			done = true
+			release()
+			fallback()
+			return
+		}
+		handle = h
+	})
+}
 
 func parentWindow(pw platform.Window) ptr {
 	if w, ok := pw.(*window); ok && w != nil && !w.closed {
@@ -75,27 +257,43 @@ func setupChooser(fc ptr, defaultPath string, filters []platform.FileFilter, hid
 
 func (d dialogs) ShowOpenDialog(parent platform.Window, o *platform.OpenDialogOptions, cb func([]string, error)) {
 	tx := platform.CurrentTexts()
-	action := int32(0) // GTK_FILE_CHOOSER_ACTION_OPEN
-	title := tx.Open
+	action, title := int32(0), tx.Open // GTK_FILE_CHOOSER_ACTION_OPEN
 	if o.OpenDirectories {
 		action, title = 2, tx.SelectFolder // SELECT_FOLDER
 	}
 	if o.Title != "" {
 		title = o.Title
 	}
-	accept := "_" + tx.Open
-	if o.ButtonLabel != "" {
-		accept = o.ButtonLabel
+	gtk := func() {
+		accept := "_" + tx.Open
+		if o.ButtonLabel != "" {
+			accept = o.ButtonLabel
+		}
+		fc := gtkFileChooserNativeNew(cs(title), parentWindow(parent), action, cs(accept), cs("_"+tx.Cancel))
+		gtkFileChooserSetSelectMultiple(fc, o.Multiple)
+		setupChooser(fc, o.DefaultPath, o.Filters, o.ShowHiddenFiles, false)
+		var paths []string
+		if d.b.runDialog(fc, true) == gtkResponseAccept {
+			paths = slistStrings(gtkFileChooserGetFilenames(fc))
+		}
+		gObjectUnref(fc)
+		cb(paths, nil)
 	}
-	fc := gtkFileChooserNativeNew(cs(title), parentWindow(parent), action, cs(accept), cs("_"+tx.Cancel))
-	gtkFileChooserSetSelectMultiple(fc, o.Multiple)
-	setupChooser(fc, o.DefaultPath, o.Filters, o.ShowHiddenFiles, false)
-	var paths []string
-	if d.b.runDialog(fc, true) == gtkResponseAccept {
-		paths = slistStrings(gtkFileChooserGetFilenames(fc))
+	minVer := uint32(1)
+	if o.OpenDirectories {
+		minVer = 3
 	}
-	gObjectUnref(fc)
-	cb(paths, nil)
+	if portalVersion(fileChooserPortal) < minVer {
+		gtk()
+		return
+	}
+	d.portalFileChooser(parent, "OpenFile", title, portalFileReq{
+		defaultPath: o.DefaultPath,
+		buttonLabel: o.ButtonLabel,
+		filters:     o.Filters,
+		multiple:    o.Multiple,
+		directory:   o.OpenDirectories,
+	}, func(paths []string) { cb(paths, nil) }, gtk)
 }
 
 func (d dialogs) ShowSaveDialog(parent platform.Window, o *platform.SaveDialogOptions, cb func(string, error)) {
@@ -104,19 +302,37 @@ func (d dialogs) ShowSaveDialog(parent platform.Window, o *platform.SaveDialogOp
 	if title == "" {
 		title = tx.Save
 	}
-	accept := "_" + tx.Save
-	if o.ButtonLabel != "" {
-		accept = o.ButtonLabel
+	gtk := func() {
+		accept := "_" + tx.Save
+		if o.ButtonLabel != "" {
+			accept = o.ButtonLabel
+		}
+		fc := gtkFileChooserNativeNew(cs(title), parentWindow(parent), 1, cs(accept), cs("_"+tx.Cancel)) // SAVE
+		gtkFileChooserSetDoOverwriteConfirm(fc, true)
+		setupChooser(fc, o.DefaultPath, o.Filters, o.ShowHiddenFiles, true)
+		path := ""
+		if d.b.runDialog(fc, true) == gtkResponseAccept {
+			path = takeStr(gtkFileChooserGetFilename(fc))
+		}
+		gObjectUnref(fc)
+		cb(path, nil)
 	}
-	fc := gtkFileChooserNativeNew(cs(title), parentWindow(parent), 1, cs(accept), cs("_"+tx.Cancel)) // SAVE
-	gtkFileChooserSetDoOverwriteConfirm(fc, true)
-	setupChooser(fc, o.DefaultPath, o.Filters, o.ShowHiddenFiles, true)
-	path := ""
-	if d.b.runDialog(fc, true) == gtkResponseAccept {
-		path = takeStr(gtkFileChooserGetFilename(fc))
+	if portalVersion(fileChooserPortal) == 0 {
+		gtk()
+		return
 	}
-	gObjectUnref(fc)
-	cb(path, nil)
+	d.portalFileChooser(parent, "SaveFile", title, portalFileReq{
+		defaultPath: o.DefaultPath,
+		buttonLabel: o.ButtonLabel,
+		filters:     o.Filters,
+		save:        true,
+	}, func(paths []string) {
+		if len(paths) > 0 {
+			cb(paths[0], nil)
+			return
+		}
+		cb("", nil)
+	}, gtk)
 }
 
 func (d dialogs) ShowMessageBox(parent platform.Window, o *platform.MessageBoxOptions, cb func(platform.MessageBoxResult, error)) {

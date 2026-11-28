@@ -3,15 +3,20 @@
 package linux
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"unsafe"
+
+	"github.com/ebitengine/purego"
+
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // The XDG desktop portal offers what the desktop decides on: settings,
-// inhibiting sleep, global shortcuts. Methods that may involve the user
-// return a request object at once and answer later with its Response
-// signal, which cbPortalSignal routes by the object's path.
+// inhibiting sleep, global shortcuts, file choosers. Methods that may
+// involve the user return a request object at once and answer later with
+// its Response signal, which cbPortalSignal routes by the object's path.
 
 const (
 	portalName = "org.freedesktop.portal.Desktop"
@@ -25,7 +30,19 @@ var (
 	portalRequests   = map[string]func(code uint32, results ptr){}
 	portalTokens     int
 	vardictType      ptr
+
+	cbWaylandExported      ptr
+	cbWaylandExportDestroy ptr
+	waylandExportNext      ptr
+	waylandExports         = map[ptr]func(handle string){}
 )
+
+func finishWaylandExport(id ptr, handle string) {
+	if fn := waylandExports[id]; fn != nil {
+		delete(waylandExports, id)
+		fn(handle)
+	}
+}
 
 // portalSignal handles the signals of the portal the backend subscribes
 // to.
@@ -151,11 +168,12 @@ func registerWithPortal() {
 // portalRequest calls a portal method whose last argument is a vardict of
 // options, and which answers with a Response signal: done then gets the
 // response code, 0 when the request succeeded, and the results, which it
-// must not keep.
-func portalRequest(iface, method string, args []ptr, options []ptr, done func(code uint32, results ptr)) error {
+// must not keep. It returns the request object path so the caller can
+// close the request early.
+func portalRequest(iface, method string, args []ptr, options []ptr, done func(code uint32, results ptr)) (string, error) {
 	conn, err := bus()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !portalListening {
 		portalListening = true
@@ -170,16 +188,80 @@ func portalRequest(iface, method string, args []ptr, options []ptr, done func(co
 	res, err := portalCall(portalPath, iface, method, tuple(append(args, vardict(options...))...), "(o)")
 	if err != nil {
 		delete(portalRequests, path)
-		return err
+		return "", err
 	}
 	handle := gVariantGetChildValue(res, 0)
-	if p := goStr(gVariantGetString(handle, nil)); p != path {
+	p := goStr(gVariantGetString(handle, nil))
+	if p != path {
 		delete(portalRequests, path) // portals before 0.9 pick the path
 		portalRequests[p] = done
 	}
 	gVariantUnref(handle)
 	gVariantUnref(res)
-	return nil
+	return p, nil
+}
+
+// portalCloseRequest cancels an open portal request, closing any dialog it
+// shows, and drops its Response handler.
+func portalCloseRequest(handle string) {
+	if handle == "" {
+		return
+	}
+	delete(portalRequests, handle)
+	if res, err := portalCall(handle, "org.freedesktop.portal.Request", "Close", 0, ""); err == nil {
+		gVariantUnref(res)
+	}
+}
+
+// exportPortalParent resolves a portal parent_window identifier for pw:
+// "x11:<hex-xid>" on X11/XWayland, or "wayland:<handle>" via xdg-foreign
+// on Wayland. When unexport is non-nil, the caller invokes it once the
+// portal dialog finishes.
+func (b *Backend) exportPortalParent(pw platform.Window, ready func(parentID string, unexport func())) {
+	w, ok := pw.(*window)
+	if !ok || w == nil || w.closed || !gtkWidgetGetVisible(w.win) {
+		ready("", nil)
+		return
+	}
+	gw := gtkWidgetGetWindow(w.win)
+	if gw == 0 {
+		ready("", nil)
+		return
+	}
+	if b.x11ID != nil {
+		if xid := b.x11ID(gw); xid != 0 {
+			ready(fmt.Sprintf("x11:%x", xid), nil)
+			return
+		}
+		ready("", nil)
+		return
+	}
+	if b.waylandExportHandle == nil || b.waylandUnexportHandle == nil || !gtkWidgetGetMapped(w.win) {
+		ready("", nil)
+		return
+	}
+	if cbWaylandExported == 0 {
+		cbWaylandExported = purego.NewCallback(func(gw, handle, id ptr) { finishWaylandExport(id, goStr(handle)) })
+		cbWaylandExportDestroy = purego.NewCallback(func(id ptr) { finishWaylandExport(id, "") })
+	}
+	waylandExportNext++
+	id := waylandExportNext
+	unexport := func() {
+		if !w.closed && gtkWidgetGetMapped(w.win) && gtkWidgetGetWindow(w.win) == gw {
+			b.waylandUnexportHandle(gw)
+		}
+	}
+	waylandExports[id] = func(handle string) {
+		if handle == "" {
+			ready("", nil)
+			return
+		}
+		ready("wayland:"+handle, unexport)
+	}
+	if !b.waylandExportHandle(gw, cbWaylandExported, id, cbWaylandExportDestroy) && waylandExports[id] != nil {
+		delete(waylandExports, id)
+		ready("", nil)
+	}
 }
 
 // portalVersion returns the version of a portal interface, 0 when the
