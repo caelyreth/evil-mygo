@@ -148,6 +148,7 @@ var (
 	gDBusConnectionCallSync        func(conn ptr, name, path, iface, method *byte, params ptr, replyType ptr, flags int32, timeout int32, cancellable ptr, err *ptr) ptr
 	gDBusConnectionSignalSubscribe func(conn ptr, sender, iface, member, path, arg0 *byte, flags int32, cb ptr, data ptr, free ptr) uint32
 	gVariantNewString              func(s *byte) ptr
+	gVariantNewBytestring          func(s *byte) ptr
 	gVariantNewUint32              func(v uint32) ptr
 	gVariantNewInt32               func(v int32) ptr
 	gVariantNewTuple               func(children unsafe.Pointer, n uintptr) ptr
@@ -461,6 +462,7 @@ func load() error {
 	mustBind(g, &gListFree, "g_list_free")
 	mustBind(g, &gGetApplicationName, "g_get_application_name")
 	mustBind(g, &gVariantNewString, "g_variant_new_string")
+	mustBind(g, &gVariantNewBytestring, "g_variant_new_bytestring")
 	mustBind(g, &gVariantNewUint32, "g_variant_new_uint32")
 	mustBind(g, &gVariantNewInt32, "g_variant_new_int32")
 	mustBind(g, &gVariantNewTuple, "g_variant_new_tuple")

@@ -42,6 +42,7 @@ type Backend struct {
 	nextTray     int
 	grabs        map[int]grab    // global shortcuts on X11
 	portal       portalShortcuts // global shortcuts elsewhere
+	portalDialogs []*portalDialog
 	// Whether global shortcuts go through the portal under XWayland, once
 	// asked (shortcutsThroughPortal).
 	portalAsked, portalOnX11 bool
@@ -66,6 +67,10 @@ type Backend struct {
 	// waylandSurface returns a GdkWindow's wl_surface on Wayland
 	// (gdk_wayland_window_get_wl_surface; see damageGLPaint).
 	waylandSurface func(window ptr) ptr
+	// waylandExportHandle and waylandUnexportHandle export a GdkWindow's
+	// xdg-foreign handle on Wayland for desktop portal parent_window IDs.
+	waylandExportHandle   func(window, cb, data, destroy ptr) bool
+	waylandUnexportHandle func(window ptr)
 
 	// What the launcher entry shows (Window.SetProgressBar, badges).
 	launcher struct {
@@ -147,6 +152,8 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	if onWayland {
 		bind(libGDK, &b.announceCSD, "gdk_wayland_window_announce_csd")
 		bind(libGDK, &b.waylandSurface, "gdk_wayland_window_get_wl_surface")
+		bind(libGDK, &b.waylandExportHandle, "gdk_wayland_window_export_handle")
+		bind(libGDK, &b.waylandUnexportHandle, "gdk_wayland_window_unexport_handle")
 	}
 	initCallbacks()
 	// Something may have posted while GLib was loading: dispatch it.
@@ -165,7 +172,11 @@ func (b *Backend) Run() error {
 
 func (b *Backend) Quit() {
 	// Dialogs and popups run nested main loops, which gtk_main_quit does
-	// not end: dismiss them so gtk_main can return.
+	// not end: dismiss them so gtk_main can return. Close any open portal
+	// file dialogs as well so callers awaiting their result unblock.
+	for len(b.portalDialogs) > 0 {
+		b.portalDialogs[0].abort()
+	}
 	for _, m := range b.modals {
 		if m.native {
 			gtkNativeDialogHide(m.dialog)
