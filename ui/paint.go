@@ -22,7 +22,12 @@ type Painter struct {
 	opacity   float32
 	clip      Rect
 	transform scene.Affine
-	inline    *node
+	// rest is the transform of the element painting when it is a
+	// translation that stands as it stood when last painted (rests): its
+	// text lies at whole pixels in the frame's (glyphSpaceAt), as text at
+	// rest. Unset otherwise.
+	rest   scene.Affine
+	inline *node
 	// theme is that of the innermost Themed around the element painting
 	// (Theme), nil outside any.
 	theme *Theme
@@ -332,8 +337,8 @@ func (p *Painter) element(e *node) {
 	if e.hidden || e.lift && p.lifting != e {
 		return
 	}
-	savedTransform, savedInline, savedTheme, savedOwner := p.transform, p.inline, p.theme, p.owner
-	p.transform, p.inline, p.owner = e.world, nil, e.st
+	savedTransform, savedRest, savedInline, savedTheme, savedOwner := p.transform, p.rest, p.inline, p.theme, p.owner
+	p.transform, p.rest, p.inline, p.owner = e.world, scene.Affine{}, nil, e.st
 	if e.themed != nil {
 		p.theme = e.themed
 	}
@@ -353,7 +358,7 @@ func (p *Painter) element(e *node) {
 		builtTextSet = e.ts.set
 	}
 	defer func() {
-		p.transform, p.inline, p.theme, p.owner = savedTransform, savedInline, savedTheme, savedOwner
+		p.transform, p.rest, p.inline, p.theme, p.owner = savedTransform, savedRest, savedInline, savedTheme, savedOwner
 		if styled {
 			e.bg, e.borderC, e.ts.color, e.opacity, e.opacitySet, e.shadows = built.bg, built.border, built.text, built.opacity, built.opacitySet, built.shadows
 			e.ts.set = builtTextSet
@@ -441,13 +446,17 @@ func (p *Painter) element(e *node) {
 	// What the element paints lands on an opaque background when all of
 	// it that shows does.
 	p.opaque = p.covered(intersect(box, p.clip))
-	if e.world.Set && ((p.lifting == nil && !e.pinWorld) || !translates(e.world)) {
+	if p.rests(e) {
+		p.rest = e.world
+	}
+	if e.world.Set && !p.rest.Set && ((p.lifting == nil && !e.pinWorld) || !translates(e.world)) {
 		// Transformed glyphs are drawn with grayscale coverage; but those
 		// of an element flying, which a translation shows where it is
 		// (matches.pin), or moving in a transition, which only its
 		// remainders to its resting pixels translate (pinsOnly), as at
 		// rest, which renderers make gray while it moves, so that they are
-		// the text at rest once there.
+		// the text at rest once there; nor those of an element at rest
+		// under a translation (rests).
 		p.opaque = false
 	}
 	margin := e.shadowMargin()
@@ -621,6 +630,62 @@ func pinsOnly(e *node, base scene.Affine) bool {
 		return false
 	}
 	return !base.Set || e.parent.pinWorld && base == e.parent.world
+}
+
+// rests reports whether e, which a translation moves, stood where it
+// stands while time went on: where it was painted last, the frame before,
+// at another time than now. Text at rest, it paints as text nothing moves,
+// whatever part of a pixel the translation is; moving, it paints gray. One
+// that moved, nothing else asking for a frame, asks for the frame that
+// paints it at rest, unless it stood in two places the frame before.
+func (p *Painter) rests(e *node) bool {
+	if !e.world.Set || !translates(e.world) {
+		return false
+	}
+	r, at, f, now := &e.st.rest, restAt{e.world, e.x, e.y}, p.rt.paintFrames, p.rt.now()
+	if r.frame != f {
+		r.unsteady, r.wasUnsteady = false, r.unsteady
+	} else if r.at != at {
+		r.unsteady = true
+	}
+	switch {
+	case r.at != at:
+		r.since, r.asked = now, false
+	case r.frame+1 < f:
+		// Not painted the frame before: where it stood then is not known.
+		r.since = now
+	}
+	still := r.frame != 0 && r.at == at && r.frame+1 >= f && !now.Equal(r.since) && !r.unsteady
+	if still {
+		r.asked = false
+	} else if r.frame != f && !r.asked && !r.wasUnsteady && !p.rt.animating {
+		// Nothing building the view asks for the next frame: this was the
+		// last step of what moved it. Once for each place it stops at, and
+		// one frame for all that stop in this one.
+		r.asked = true
+		if !p.rt.repainting {
+			p.AnimationFrame()
+		}
+	}
+	r.at, r.frame = at, f
+	return still
+}
+
+// restAt is where an element stands: its translation and its box's place.
+type restAt struct {
+	world scene.Affine
+	x, y  float32
+}
+
+// restRecord is where an element stood when it was painted last (rests):
+// in paint frame frame, standing there since since; asked that it asked
+// for the frame that sees it stand there; unsteady that it stood in two
+// places in that frame, and wasUnsteady that it did in the frame before.
+type restRecord struct {
+	at                           restAt
+	frame                        uint64
+	since                        time.Time
+	asked, unsteady, wasUnsteady bool
 }
 
 // translates reports whether m only moves what it transforms.

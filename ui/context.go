@@ -721,6 +721,9 @@ type state struct {
 	hitFn func(x, y float32, r Rect) bool
 
 	world scene.Affine
+	// rest is where the element stood when it was painted last
+	// (Painter.rests).
+	rest  restRecord
 	clips bool
 	// lifted tells that it was an element flying with a Match, which
 	// takes the pointer where it paints: over the rest of its layer, out

@@ -214,6 +214,13 @@ func (p *Painter) glyphSpaceAt(x, y, size float32, moves bool) glyphSpace {
 	if !m.Set {
 		return gs
 	}
+	if p.rest.Set && m == p.rest && !moves {
+		// Moved by a translation that stands: its glyphs lie in the
+		// frame's pixels at whole pixels, as text at rest, rather than
+		// resampled by the translation's part of a pixel.
+		gs.screen, gs.dx, gs.dy = true, m.X*p.scale, m.Y*p.scale
+		return gs
+	}
 	k := transformScale(m, x, y)
 	if unscaled(k) && (p.owner == nil || p.owner.scales == nil || p.owner.scales.text.frame == 0) {
 		return gs // turned or moved, as ever: nothing to watch

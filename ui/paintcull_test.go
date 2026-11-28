@@ -157,11 +157,13 @@ func TestPaintCullsScrolledRows(t *testing.T) {
 	}, 400, 300)
 	for _, d := range []float32{0, -1000, -4000} {
 		dy = d
-		before := tt.rt.culled
+		before, frames := tt.rt.culled, tt.rt.paintFrames
 		tt.Frame()
-		// 11 rows show at most; the others are skipped whole.
-		if n := tt.rt.culled - before; n < 188 || n > 190 {
-			t.Errorf("at %v, %d rows skipped", d, n)
+		// 11 rows show at most; the others are skipped whole, in each
+		// frame the move paints (the one after paints them at rest).
+		frames = tt.rt.paintFrames - frames
+		if n := (tt.rt.culled - before) / max(frames, 1); n < 188 || n > 190 || frames > 2 {
+			t.Errorf("at %v, %d rows skipped in each of %d frames", d, n, frames)
 		}
 	}
 }

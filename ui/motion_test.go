@@ -231,6 +231,10 @@ func TestSpringSchedulingWhileOccluded(t *testing.T) {
 		t.Fatal("spring did not advance after becoming visible")
 	}
 	_, more = tt.frame(5 * time.Second)
+	if more {
+		// The one frame after that paints what it translated at rest.
+		_, more = tt.frame(16 * time.Millisecond)
+	}
 	if more || value != 100 {
 		t.Fatal("completed spring kept scheduling frames")
 	}
