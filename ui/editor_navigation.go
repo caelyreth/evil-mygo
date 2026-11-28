@@ -3,7 +3,6 @@ package ui
 import (
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/text"
 )
 
@@ -32,56 +31,30 @@ func (ed *editor) takesUnclaimed(k keyEvent) bool {
 // wants reports whether the editor handles a key, rather than letting it
 // reach shortcuts.
 func (ed *editor) wants(k keyEvent) bool {
-	m := k.mods &^ Shift
+	action, extend := DefaultKeyStyle.TextAction(k.mods, k.key)
 	if ed.readOnly {
-		// Selecting and copying; the arrows without Shift scroll.
-		switch k.key {
-		case KeyA, KeyC:
-			return k.mods == Cmd
-		case KeyLeft, KeyRight, KeyUp, KeyDown, KeyHome, KeyEnd:
-			return k.mods&Shift != 0
-		}
-		return false
+		// Selecting and copying; motions without Shift scroll.
+		return action == TextSelectAll || action == TextCopy || (action.IsMotion() && extend)
 	}
-	switch k.key {
-	case KeyBackspace:
-		// Empty, a token field's input leaves it to take out a token.
-		return !ed.leaveEmptyBackspace || ed.buf.n > 0 || m != 0
-	case KeyLeft, KeyRight:
-		// But Alt and an arrow, which go back and forward outside of macOS,
-		// where they move by words.
-		return m != Alt || platform.MacKeys
-	case KeyHome, KeyEnd, KeyDelete:
+	if action != TextActionNone {
+		switch action {
+		case TextDeleteBackward:
+			// Empty, a token field's input leaves bare Backspace to take out a token.
+			return !ed.leaveEmptyBackspace || ed.buf.n > 0 || k.mods&^Shift != 0
+		case TextMoveUp, TextMoveDown:
+			// Single-line inputs leave bare Up/Down to autocomplete and comboboxes;
+			// modified bindings (such as Ctrl+P/N on Mac) still move to the edges.
+			return ed.multiline || k.mods&^Shift != 0
+		case TextMovePageUp, TextMovePageDown:
+			// Bare PageUp/PageDown page multiline fields; on macOS, Alt+PageUp/Down
+			// page the text as in NSTextView. Other modified PageUp/PageDown keys
+			// go to shortcuts first, falling back via takesUnclaimed if unclaimed.
+			return ed.multiline || k.mods&^Shift != 0
+		}
 		return true
-	case KeyUp, KeyDown:
-		return ed.multiline || m != 0
-	case KeyPageUp, KeyPageDown:
-		// With a modifier they go to shortcuts, as Ctrl+PageDown switching
-		// tabs, but Alt on macOS, where it pages the text as in NSTextView.
-		if m == 0 {
-			return ed.multiline
-		}
-		return m == Alt && platform.MacKeys
-	case KeyEnter:
-		return m == 0
-	case KeyTab, KeyEscape:
-		return false
-	case KeyF1, KeyF2, KeyF3, KeyF4, KeyF5, KeyF6, KeyF7, KeyF8, KeyF9, KeyF10, KeyF11, KeyF12, KeyBack, KeyForward:
-		// They type nothing: they go to shortcuts, as F3 finding the next
-		// match.
-		return false
-	case KeyA, KeyC, KeyX, KeyV, KeyZ, KeyY:
-		if m == Cmd {
-			return true
-		}
-	}
-	if m == Ctrl && platform.MacKeys {
-		if _, ok := emacsKeys[k.key]; ok || k.key == KeyA || k.key == KeyE || k.key == KeyK {
-			return true
-		}
 	}
 	// Printable keys type text, which comes as TextInput.
-	return m == 0 || m == Alt && platform.MacKeys
+	return typesText(k) && (k.mods&Alt == 0 || DefaultKeyStyle == KeyStyleMac)
 }
 
 func (ed *editor) move(to int, extend bool) {
@@ -189,125 +162,165 @@ func (ed *editor) vertical(lines int, extend bool) {
 	ed.movePosition(p, extend)
 }
 
-// emacsKeys are the Control keys of macOS text fields that act as other
-// keys, after Emacs.
-var emacsKeys = map[Key]Key{KeyB: KeyLeft, KeyF: KeyRight, KeyP: KeyUp, KeyN: KeyDown, KeyH: KeyBackspace, KeyD: KeyDelete}
-
 func (ed *editor) key(c *context, st *state, k editEvent) {
-	shift := k.mods&Shift != 0
-	m := k.mods &^ Shift
-	mac := platform.MacKeys
-	if mac && m == Ctrl {
-		if to, ok := emacsKeys[k.key]; ok {
-			k.key, m = to, 0
-		} else if ed.emacsKey(k.key, shift) {
-			return
+	action, extend := DefaultKeyStyle.TextAction(k.mods, k.key)
+	if action == TextActionNone && ed.takesUnclaimed(keyEvent{mods: k.mods, key: k.key}) {
+		if k.key == KeyPageUp {
+			action = TextMovePageUp
+		} else {
+			action = TextMovePageDown
 		}
+		extend = k.mods&Shift != 0
 	}
-	word := (!mac && m == Ctrl) || (mac && m == Alt)
+	ed.applyAction(c, st, action, extend, k)
+}
+
+func (ed *editor) applyAction(c *context, st *state, action TextAction, extend bool, k editEvent) {
+	if action == TextActionNone {
+		return
+	}
 	b := &ed.buf
 	a, z := ed.selection()
-	switch k.key {
-	case KeyLeft, KeyRight:
-		left := k.key == KeyLeft
-		// Words and line ends go the way the arrow points, as AppKit's
-		// moveWordLeft: and moveToLeftEndOfLine: do: back in the text of
-		// a left-to-right paragraph, forward in a right-to-left one.
-		forward := !left
-		if (word || mac && m == Super) && ed.caretParagraphRTL() {
-			forward = left
-		}
+	switch action {
+	case TextMoveLeft, TextMoveRight:
+		left := action == TextMoveLeft
 		switch {
-		case mac && m == Super:
-			s, e := ed.lineEdges(ed.caret)
-			if !forward {
-				ed.move(s, shift)
-			} else {
-				ed.moveToLineEnd(e, shift)
-			}
-		case word && !forward:
-			ed.move(b.prevWord(ed.caret), shift)
-		case word:
-			ed.move(b.nextWord(ed.caret), shift)
-		case a != z && !shift && left:
+		case a != z && !extend && left:
 			ed.movePosition(ed.collapseVisual(-1), false)
-		case a != z && !shift:
+		case a != z && !extend:
 			ed.movePosition(ed.collapseVisual(1), false)
 		case left:
-			ed.movePosition(ed.visualNext(-1), shift)
+			ed.movePosition(ed.visualNext(-1), extend)
 		default:
-			ed.movePosition(ed.visualNext(1), shift)
+			ed.movePosition(ed.visualNext(1), extend)
 		}
 		ed.hasDesired = false
-		return
-	case KeyUp, KeyDown:
-		if mac && m == Super || !ed.multiline {
-			if k.key == KeyUp {
-				ed.move(0, shift)
+	case TextMoveWordLeft, TextMoveWordRight:
+		// Words move in the direction the arrow points, as AppKit's
+		// moveWordLeft: does: backward in LTR, forward in RTL.
+		forward := action == TextMoveWordRight
+		if ed.caretParagraphRTL() {
+			forward = !forward
+		}
+		if forward {
+			ed.move(b.nextWord(ed.caret), extend)
+		} else {
+			ed.move(b.prevWord(ed.caret), extend)
+		}
+		ed.hasDesired = false
+	case TextMoveLineStart, TextMoveLineEnd:
+		// Cmd+Left/Right move visually (flipping in RTL); Home/End move to logical line edges.
+		forward := action == TextMoveLineEnd
+		if (k.key == KeyLeft || k.key == KeyRight) && ed.caretParagraphRTL() {
+			forward = !forward
+		}
+		s, e := ed.lineEdges(ed.caret)
+		if !forward {
+			ed.move(s, extend)
+		} else {
+			ed.moveToLineEnd(e, extend)
+		}
+		ed.hasDesired = false
+	case TextMoveParagraphStart, TextMoveParagraphEnd:
+		p := b.para(ed.caret)
+		if action == TextMoveParagraphStart {
+			ed.move(b.start(p), extend)
+		} else {
+			ed.move(b.end(p), extend)
+		}
+		ed.hasDesired = false
+	case TextMoveParagraphUp, TextMoveParagraphDown:
+		if !ed.multiline {
+			if action == TextMoveParagraphUp {
+				ed.move(0, extend)
 			} else {
-				ed.move(b.n, shift)
+				ed.move(b.n, extend)
+			}
+			ed.hasDesired = false
+			return
+		}
+		p := b.para(ed.caret)
+		if action == TextMoveParagraphUp {
+			start := b.start(p)
+			if ed.caret == start && p > 0 {
+				start = b.start(p - 1)
+			}
+			ed.move(start, extend)
+		} else {
+			end := b.end(p)
+			if ed.caret == end && p+1 < len(b.paras) {
+				end = b.end(p + 1)
+			}
+			ed.move(end, extend)
+		}
+		ed.hasDesired = false
+	case TextMoveUp, TextMoveDown:
+		if !ed.multiline {
+			if action == TextMoveUp {
+				ed.move(0, extend)
+			} else {
+				ed.move(b.n, extend)
 			}
 			return
 		}
 		d := 1
-		if k.key == KeyUp {
+		if action == TextMoveUp {
 			d = -1
 		}
-		ed.vertical(d, shift)
-		return
-	case KeyPageUp, KeyPageDown:
+		ed.vertical(d, extend)
+	case TextMovePageUp, TextMovePageDown:
 		n := max(int(st.h/max(ed.lineHeight(), 1))-1, 1)
-		if k.key == KeyPageUp {
+		if action == TextMovePageUp {
 			n = -n
 		}
-		ed.vertical(n, shift)
-		return
-	case KeyHome, KeyEnd:
-		if m == Ctrl || !ed.multiline {
-			if k.key == KeyHome {
-				ed.move(0, shift)
-			} else {
-				ed.move(b.n, shift)
-			}
+		ed.vertical(n, extend)
+	case TextMoveDocStart:
+		ed.move(0, extend)
+		ed.hasDesired = false
+	case TextMoveDocEnd:
+		ed.move(b.n, extend)
+		ed.hasDesired = false
+	case TextDeleteBackward, TextDeleteForward, TextDeleteWordBackward, TextDeleteWordForward, TextDeleteLineStart, TextDeleteLineEnd:
+		ed.hasDesired = false
+		if a != z {
+			ed.insert("")
 			return
 		}
-		s, e := ed.lineEdges(ed.caret)
-		if k.key == KeyHome {
-			ed.move(s, shift)
-		} else {
-			ed.moveToLineEnd(e, shift)
-		}
-		return
-	case KeyBackspace:
-		switch {
-		case a != z:
-			ed.insert("")
-		case mac && m == Super:
+		switch action {
+		case TextDeleteBackward:
+			if ed.caret > 0 {
+				ed.record(true)
+				from := ed.graphemes.prev(b, ed.caret)
+				if text.IsCombiningMark(b.runeAt(ed.caret - 1)) {
+					from = ed.caret - 1
+				}
+				ed.replace(from, ed.caret, "")
+			}
+		case TextDeleteForward:
+			if ed.caret < b.n {
+				ed.deleteRange(ed.caret, ed.graphemes.next(b, ed.caret))
+			}
+		case TextDeleteWordBackward:
+			ed.deleteRange(b.prevWord(ed.caret), ed.caret)
+		case TextDeleteWordForward:
+			ed.deleteRange(ed.caret, b.nextWord(ed.caret))
+		case TextDeleteLineStart:
 			s, _ := ed.lineEdges(ed.caret)
 			ed.deleteRange(s, ed.caret)
-		case word:
-			ed.deleteRange(b.prevWord(ed.caret), ed.caret)
-		case ed.caret > 0:
-			ed.record(true)
-			from := ed.graphemes.prev(b, ed.caret)
-			if text.IsCombiningMark(b.runeAt(ed.caret - 1)) {
-				from = ed.caret - 1
-			}
-			ed.replace(from, ed.caret, "")
+		case TextDeleteLineEnd:
+			_, e := ed.lineEdges(ed.caret)
+			ed.deleteRange(ed.caret, e)
 		}
+	case TextDeleteParagraphEnd:
+		p := b.para(ed.caret)
+		end := b.end(p)
+		if end == ed.caret && end < b.n {
+			end++ // at the end, join the next paragraph
+		}
+		ed.anchor = ed.caret
+		ed.deleteRange(ed.caret, end)
 		ed.hasDesired = false
-		return
-	case KeyDelete:
-		switch {
-		case a != z:
-			ed.insert("")
-		case word:
-			ed.deleteRange(ed.caret, b.nextWord(ed.caret))
-		case ed.caret < b.n:
-			ed.deleteRange(ed.caret, ed.graphemes.next(b, ed.caret))
-		}
-		return
-	case KeyEnter:
+	case TextInsertNewline, TextInsertSoftBreak:
 		if ed.multiline {
 			ed.insert("\n")
 		} else {
@@ -318,35 +331,11 @@ func (ed *editor) key(c *context, st *state, k editEvent) {
 				c.rt.moveFocus(false)
 			}
 		}
-		return
-	}
-	if name, ok := editChord(keyEvent{mods: k.mods, key: k.key}); ok {
-		ed.command(c, name)
-	}
-}
-
-// emacsKey performs Control-A, -E and -K of macOS text fields, which move
-// to the start and end of the paragraph and delete to its end, and reports
-// whether key was one of them.
-func (ed *editor) emacsKey(key Key, shift bool) bool {
-	p := ed.buf.para(ed.caret)
-	start, end := ed.buf.start(p), ed.buf.end(p)
-	switch key {
-	case KeyA:
-		ed.move(start, shift)
-	case KeyE:
-		ed.move(end, shift)
-	case KeyK:
-		if end == ed.caret && end < ed.buf.n {
-			end++ // at the end, join the next paragraph
-		}
-		ed.anchor = ed.caret
-		ed.deleteRange(ed.caret, end)
 	default:
-		return false
+		if cmd := action.Command(); cmd != "" {
+			ed.command(c, cmd)
+		}
 	}
-	ed.hasDesired = false
-	return true
 }
 
 func (ed *editor) command(c *context, name string) {

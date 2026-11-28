@@ -1693,37 +1693,23 @@ func (rt *engine) editEvent(ev editEvent) bool {
 	return true
 }
 
-// commandKeys are the keys of the Edit menu's commands.
-var commandKeys = map[string]keyEvent{
-	"copy": {mods: Cmd, key: KeyC}, "cut": {mods: Cmd, key: KeyX}, "paste": {mods: Cmd, key: KeyV}, "selectAll": {mods: Cmd, key: KeyA},
-	"undo": {mods: Cmd, key: KeyZ}, "redo": {mods: Cmd | Shift, key: KeyZ},
-}
+// commandKeys maps each standard Edit menu command name to its primary key.
+var commandKeys = func() map[string]keyEvent {
+	m := make(map[string]keyEvent, 6)
+	for _, a := range [...]TextAction{TextCopy, TextCut, TextPaste, TextSelectAll, TextUndo, TextRedo} {
+		ch := DefaultKeyStyle.TextBindings(a)[0]
+		m[a.Command()] = keyEvent{mods: ch.Mods, key: ch.Key}
+	}
+	return m
+}()
 
 // editChord is the edit command the chord k runs in text, as Cmd+A
 // selects all: the keys an editor runs its commands by (editor.key), which
 // a handler of its own keys gets as InputCommand where it leaves them.
 func editChord(k keyEvent) (string, bool) {
-	if k.mods&^Shift != Cmd {
-		return "", false
-	}
-	switch k.key {
-	case KeyA:
-		return "selectAll", true
-	case KeyC:
-		return "copy", true
-	case KeyX:
-		return "cut", true
-	case KeyV:
-		return "paste", true
-	case KeyZ:
-		if k.mods&Shift != 0 {
-			return "redo", true
-		}
-		return "undo", true
-	case KeyY:
-		return "redo", true
-	}
-	return "", false
+	action, _ := DefaultKeyStyle.TextAction(k.mods, k.key)
+	cmd := action.Command()
+	return cmd, cmd != ""
 }
 
 // commandKey has an edit command that the focus, or ed, doesn't take go to

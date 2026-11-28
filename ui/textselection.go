@@ -1,10 +1,6 @@
 package ui
 
-import (
-	"strings"
-
-	"github.com/egoist/mygo/internal/platform"
-)
+import "strings"
 
 // textPoint identifies a rune of a paragraph by its stable element ID.
 type textPoint struct {
@@ -438,12 +434,9 @@ func (rt *engine) textSelectionKey(s *state, k keyEvent) bool {
 	if s.flags&flagDisabled != 0 {
 		return true
 	}
-	if k.mods == Cmd && (k.key == KeyA || k.key == KeyC) {
-		name := "copy"
-		if k.key == KeyA {
-			name = "selectAll"
-		}
-		return rt.textSelectionCommand(s, name)
+	action, extend := DefaultKeyStyle.TextAction(k.mods, k.key)
+	if action == TextSelectAll || action == TextCopy {
+		return rt.textSelectionCommand(s, action.Command())
 	}
 	t := &rt.selection
 	if t.scope != s.textScope || rt.textPointIndex(t.caret) < 0 {
@@ -452,11 +445,10 @@ func (rt *engine) textSelectionKey(s *state, k keyEvent) bool {
 	}
 	s = rt.states[t.caret.id]
 	ed, at := s.editor, t.caret.at
-	mods := k.mods &^ Shift
-	if (platform.MacKeys && mods == Cmd && (k.key == KeyUp || k.key == KeyDown)) ||
-		(mods == Ctrl && (k.key == KeyHome || k.key == KeyEnd)) {
+	switch action {
+	case TextMoveDocStart, TextMoveDocEnd:
 		direction := 1
-		if k.key == KeyUp || k.key == KeyHome {
+		if action == TextMoveDocStart {
 			direction = -1
 		}
 		for next := rt.neighboringText(textPoint{s.id, 0}, direction); next != nil; next = rt.neighboringText(textPoint{s.id, 0}, direction) {
@@ -468,14 +460,13 @@ func (rt *engine) textSelectionKey(s *state, k keyEvent) bool {
 		}
 		t.caret, t.hasDesired = textPoint{s.id, at}, false
 		return true
-	}
-	if k.key == KeyUp || k.key == KeyDown {
+	case TextMoveUp, TextMoveDown:
 		x, y, h := ed.layout.Caret(at)
 		if !t.hasDesired {
 			t.desiredX, t.hasDesired = s.x+ed.originX+x, true
 		}
 		direction := 1
-		if k.key == KeyUp {
+		if action == TextMoveUp {
 			direction = -1
 		}
 		y += h/2 + float32(direction)*h
@@ -497,24 +488,28 @@ func (rt *engine) textSelectionKey(s *state, k keyEvent) bool {
 		}
 		t.caret = textPoint{s.id, ed.layout.IndexAt(t.desiredX-s.x-ed.originX, y)}
 		return true
-	}
-	t.hasDesired = false
-	if (k.key == KeyLeft && at == 0 || k.key == KeyRight && at == ed.buf.n) && !(platform.MacKeys && mods == Cmd) {
-		direction := 1
-		if k.key == KeyLeft {
-			direction = -1
-		}
-		if next := rt.neighboringText(t.caret, direction); next != nil {
-			at = 0
-			if direction < 0 {
-				at = next.editor.buf.n
+	case TextMoveLeft, TextMoveRight, TextMoveWordLeft, TextMoveWordRight:
+		t.hasDesired = false
+		left := action == TextMoveLeft || action == TextMoveWordLeft
+		if (left && at == 0) || (!left && at == ed.buf.n) {
+			direction := 1
+			if left {
+				direction = -1
 			}
-			t.caret = textPoint{next.id, at}
-			return true
+			if next := rt.neighboringText(t.caret, direction); next != nil {
+				at = 0
+				if direction < 0 {
+					at = next.editor.buf.n
+				}
+				t.caret = textPoint{next.id, at}
+				return true
+			}
 		}
+	default:
+		t.hasDesired = false
 	}
 	ed.caret = at
-	ed.key(&rt.c, s, editEvent{kind: editKey, mods: k.mods, key: k.key})
+	ed.applyAction(&rt.c, s, action, extend, editEvent{kind: editKey, mods: k.mods, key: k.key})
 	t.caret = textPoint{s.id, ed.caret}
 	return true
 }
