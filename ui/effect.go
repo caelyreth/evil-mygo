@@ -106,6 +106,11 @@ func (p *Painter) paintEffect(e *node) bool {
 	q, still := float32(1), false
 	if e.cache != nil {
 		q, still = p.layerScale(e, from)
+		// At its own scale under a translation that stands (rests), as
+		// its text would be: on whole pixels, not resampled between them.
+		if q == 1 && p.rests(e) {
+			still = true
+		}
 	}
 	ls := s * q
 	var cv *Canvas
@@ -199,10 +204,11 @@ func layerPaint(e *node, dx, dy float32, lifting *node, view Rect) func(cp *Pain
 // layerOp paints the top left w×h pixels of cv where they were drawn from,
 // at x0, y0 pixels, with opacity and blurred by blur pixels. Its pixels
 // are q times the painter's (layerScale): drawn q times smaller under the
-// painter's transform, or, still, and then only moved, on whole pixels.
+// painter's transform, or, still, and then only moved, on whole pixels,
+// as a kept layer at its own scale under a translation that stands.
 func (p *Painter) layerOp(cv *Canvas, x0, y0 float32, w, h int, opacity, blur, q float32, still bool) {
 	s := p.scale
-	if q != 1 {
+	if q != 1 || still && p.transform.Set {
 		p.scaledLayerOp(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: x0, Y: y0, W: float32(w), H: float32(h)}, Image: cv.img,
 			Src: scene.Rect{W: float32(w), H: float32(h)}, Opacity: opacity, Blur: blur}, q, still)
 		return
