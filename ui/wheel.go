@@ -6,17 +6,15 @@ import (
 	"time"
 )
 
-// wheelAnimation is how the notches of a mouse wheel scroll: along a short
-// ease out, as browsers scroll them, rather than the whole notch at once.
-var wheelAnimation = Animation{Duration: 150 * time.Millisecond, Ease: EaseOut}
-
-// wheelGlide is the notches of a wheel on their way through a scroll
-// container: x and y go from 0 to as far as all of them scroll, and done
-// is how far the content has scrolled with them so far. It moves the
-// content by what it went since the last frame, so that what moves the
-// content meanwhile, as a List measuring its rows, does not throw it off.
-// reveal tells a ScrollIntoView gliding there instead (glideScroll).
+// wheelGlide is what moves a scroll container on its own: the notches of
+// a wheel on their way, each axis on its WheelSpring, or, where reveal
+// tells it, a ScrollIntoView gliding there (glideScroll), x and y going
+// from 0 to as far as it scrolls, done how far the content has scrolled
+// so far. Either moves the content by what it went since the last frame,
+// so that what moves the content meanwhile, as a List measuring its rows,
+// does not throw it off.
 type wheelGlide struct {
+	nx, ny       WheelSpring
 	x, y         channel
 	doneX, doneY float64
 	reveal       bool
@@ -28,7 +26,7 @@ func (g *wheelGlide) ahead() (dx, dy float64) {
 	if g == nil || g.reveal {
 		return 0, 0
 	}
-	return g.x.target - g.doneX, g.y.target - g.doneY
+	return float64(g.nx.Remaining()), float64(g.ny.Remaining())
 }
 
 // wheelMoves reports whether a notch scrolling dx, dy moves container s
@@ -61,7 +59,7 @@ func (rt *engine) wheelScroll(s *state, dx, dy float32) {
 	g := s.wheel
 	if g == nil || g.reveal {
 		// The user takes over from ScrollIntoView too.
-		g = &wheelGlide{x: channel{at: now}, y: channel{at: now}}
+		g = &wheelGlide{}
 		s.wheel = g
 		if !slices.Contains(rt.wheeling, s.id) {
 			rt.wheeling = append(rt.wheeling, s.id)
@@ -73,30 +71,9 @@ func (rt *engine) wheelScroll(s *state, dx, dy float32) {
 	if l := s.list; l != nil {
 		l.scrolled = false // and from the list's
 	}
-	g.x.advance(now)
-	g.y.advance(now)
-	if dx != 0 {
-		g.x.retarget(wheelTurn(&g.x, dx, float64(s.scrollX), &g.doneX), wheelAnimation)
-	}
-	if dy != 0 {
-		g.y.retarget(wheelTurn(&g.y, dy, float64(s.scrollY), &g.doneY), wheelAnimation)
-	}
+	g.nx.Turn(dx, now)
+	g.ny.Turn(dy, now)
 	rt.requestFrame()
-}
-
-// wheelTurn returns the target for a notch of d on ch, scrolled to actual:
-// when the notch goes the other way than the remaining travel, the
-// remaining travel stops, and the notch starts over from where the content
-// is, so that reversing the wheel at the end of the content turns at once
-// instead of being absorbed by the notches still on their way.
-func wheelTurn(ch *channel, d float32, actual float64, done *float64) float64 {
-	if ch.moving && (d > 0) != (ch.target > ch.value) {
-		ch.value = actual
-		ch.velocity = 0
-		*done = actual
-		return actual + float64(d)
-	}
-	return ch.target + float64(d)
 }
 
 // glideWheels moves the containers that notches of a wheel scroll, or
@@ -116,12 +93,22 @@ func (rt *engine) glideWheels(now time.Time) {
 			continue
 		}
 		g := s.wheel
-		g.x.advance(now)
-		g.y.advance(now)
-		dx, dy := g.x.value-g.doneX, g.y.value-g.doneY
-		g.doneX, g.doneY = g.x.value, g.y.value
-		moved := scrollBy(s, float32(dx), float32(dy))
-		if !moved && (dx != 0 || dy != 0) || !g.x.moving && !g.x.pending && !g.y.moving && !g.y.pending {
+		var dx, dy float32
+		var going bool
+		if g.reveal {
+			g.x.advance(now)
+			g.y.advance(now)
+			dx, dy = float32(g.x.value-g.doneX), float32(g.y.value-g.doneY)
+			g.doneX, g.doneY = g.x.value, g.y.value
+			going = g.x.moving || g.x.pending || g.y.moving || g.y.pending
+		} else {
+			var gx, gy bool
+			dx, gx = g.nx.Step(now)
+			dy, gy = g.ny.Step(now)
+			going = gx || gy
+		}
+		moved := scrollBy(s, dx, dy)
+		if !moved && (dx != 0 || dy != 0) || !going {
 			// At the end of the content, or there.
 			s.wheel = nil
 			if g.reveal && s.snap != nil {

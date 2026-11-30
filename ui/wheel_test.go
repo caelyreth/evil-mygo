@@ -332,3 +332,54 @@ func TestPointerScrollSwipe(t *testing.T) {
 		}
 	})
 }
+
+// A notch sets off at once, comes to its distance without passing it, and
+// one turned the other way drops the travel still to come.
+func TestWheelSpringSetsOffAtOnceAndLands(t *testing.T) {
+	var w WheelSpring
+	at := time.Unix(1, 0)
+	w.Turn(120, at)
+	frame := 16 * time.Millisecond
+	at = at.Add(frame)
+	first, _ := w.Step(at)
+	if first < 12 || first >= 120 {
+		t.Errorf("the first frame of a notch moved %v of 120", first)
+	}
+	done := first
+	for range 60 {
+		at = at.Add(frame)
+		d, _ := w.Step(at)
+		if done += d; done > 120 {
+			t.Fatalf("a notch went past its distance, to %v", done)
+		}
+	}
+	if done != 120 || w.Moving() {
+		t.Errorf("a notch came to %v, moving %v", done, w.Moving())
+	}
+	w.Turn(120, at)
+	at = at.Add(frame)
+	w.Step(at)
+	w.Turn(-40, at)
+	if r := w.Remaining(); r != -40 {
+		t.Errorf("turned back, %v still to come, want -40", r)
+	}
+}
+
+// The wheel begins softly, runs on the regular spring, and softens as it
+// slows.
+func TestWheelSpringSoftensAsTheWheelSlows(t *testing.T) {
+	var w WheelSpring
+	at := time.Unix(1, 0)
+	w.Turn(50, at)
+	if w.spring != wheelSpringBegin {
+		t.Fatalf("a new run goes on %v, want %v", w.spring, wheelSpringBegin)
+	}
+	w.Turn(50, at.Add(48*time.Millisecond))
+	if w.spring != wheelSpringRegular {
+		t.Fatalf("a notch in a run goes on %v, want %v", w.spring, wheelSpringRegular)
+	}
+	w.Turn(50, at.Add(144*time.Millisecond)) // 96ms after the last, twice the gap before
+	if w.spring != wheelSpringSlowdown {
+		t.Fatalf("a slowing wheel goes on %v, want %v", w.spring, wheelSpringSlowdown)
+	}
+}
