@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -250,14 +253,151 @@ const (
 	Super = Modifiers(platform.ModSuper)
 )
 
-// Cmd is the modifier of the platform's shortcuts: Command on macOS and
-// iOS, Control elsewhere, as in Cmd+C.
-var Cmd = func() Modifiers {
+// KeyStyle selects a platform's keyboard conventions.
+type KeyStyle uint8
+
+const (
+	// KeyStyleStandard follows Windows and Linux keyboard conventions:
+	// Control is the primary shortcut modifier, Control+arrows move by
+	// word and paragraph, Home/End move to line edges, and Ctrl+Home/End
+	// move to document edges.
+	KeyStyleStandard KeyStyle = iota
+	// KeyStyleMac follows Apple's keyboard conventions (macOS, iOS):
+	// Command is the primary shortcut modifier, Option moves by word,
+	// Command+arrows move to line and document edges, and Control holds
+	// Emacs text bindings.
+	KeyStyleMac
+)
+
+// DefaultKeyStyle is the keyboard style of the platform running this process.
+var DefaultKeyStyle = func() KeyStyle {
 	if platform.MacKeys {
+		return KeyStyleMac
+	}
+	return KeyStyleStandard
+}()
+
+// PrimaryModifier is the primary shortcut modifier for s:
+// Super (Command) on Mac, Ctrl elsewhere.
+func (s KeyStyle) PrimaryModifier() Modifiers {
+	if s == KeyStyleMac {
 		return Super
 	}
 	return Ctrl
-}()
+}
+
+// WordModifier is the modifier for word and paragraph motion and deletion in s:
+// Alt (Option) on Mac, Ctrl elsewhere.
+func (s KeyStyle) WordModifier() Modifiers {
+	if s == KeyStyleMac {
+		return Alt
+	}
+	return Ctrl
+}
+
+// Cmd is the modifier of the platform's shortcuts: Command on macOS and
+// iOS, Control elsewhere, as in Cmd+C.
+var Cmd = DefaultKeyStyle.PrimaryModifier()
+
+// KeyChord is a key pressed with a set of modifiers.
+type KeyChord struct {
+	Mods Modifiers
+	Key  Key
+}
+
+var (
+	keyNameByKey  [KeyForward + 1]string
+	keyAccelByKey [KeyForward + 1]string
+	keyByName     map[string]Key
+)
+
+func init() {
+	register := func(k Key, name, acc string) {
+		keyNameByKey[k] = name
+		keyAccelByKey[k] = acc
+	}
+	for _, e := range [...]struct {
+		key  Key
+		acc  string
+		name string // defaults to strings.ToLower(acc) when empty
+	}{
+		{KeyEnter, "Enter", ""},
+		{KeyEscape, "Escape", ""},
+		{KeyBackspace, "Backspace", ""},
+		{KeyTab, "Tab", ""},
+		{KeySpace, "Space", ""},
+		{KeyDelete, "Delete", ""},
+		{KeyInsert, "Insert", ""},
+		{KeyHome, "Home", ""},
+		{KeyEnd, "End", ""},
+		{KeyPageUp, "PageUp", ""},
+		{KeyPageDown, "PageDown", ""},
+		{KeyLeft, "Left", ""},
+		{KeyRight, "Right", ""},
+		{KeyUp, "Up", ""},
+		{KeyDown, "Down", ""},
+		{KeyMinus, "-", ""},
+		{KeyEqual, "=", ""},
+		{KeyComma, ",", ""},
+		{KeyPeriod, ".", ""},
+		{KeySlash, "/", ""},
+		{KeySemicolon, ";", ""},
+		{KeyQuote, "'", ""},
+		{KeyBracketLeft, "[", ""},
+		{KeyBracketRight, "]", ""},
+		{KeyBackslash, "\\", ""},
+		{KeyBackquote, "`", ""},
+		{KeyContextMenu, "", "contextmenu"},
+		{KeyBack, "", "back"},
+		{KeyForward, "", "forward"},
+	} {
+		name := e.name
+		if name == "" {
+			name = strings.ToLower(e.acc)
+		}
+		register(e.key, name, e.acc)
+	}
+	for k := Key0; k <= Key9; k++ {
+		s := string(rune('0' + k - Key0))
+		register(k, s, s)
+	}
+	for k := KeyA; k <= KeyZ; k++ {
+		s := string(rune('a' + k - KeyA))
+		register(k, s, s)
+	}
+	for k := KeyF1; k <= KeyF12; k++ {
+		n := strconv.Itoa(int(k-KeyF1) + 1)
+		register(k, "f"+n, "F"+n)
+	}
+	keyByName = make(map[string]Key, len(keyNameByKey))
+	for k, name := range keyNameByKey {
+		if name != "" {
+			keyByName[name] = Key(k)
+		}
+	}
+}
+
+// Name returns k's stable lowercase name (e.g. "home", "enter", "a", "-").
+// KeyUnknown has none.
+func (k Key) Name() (string, bool) {
+	if int(k) < len(keyNameByKey) && keyNameByKey[k] != "" {
+		return keyNameByKey[k], true
+	}
+	return "", false
+}
+
+// KeyNamed returns the Key with the given stable lowercase name.
+func KeyNamed(name string) (Key, bool) {
+	k, ok := keyByName[name]
+	return k, ok
+}
+
+func (k Key) acceleratorName() string {
+	if int(k) < len(keyAccelByKey) {
+		return keyAccelByKey[k]
+	}
+	return ""
+}
 
 // PointerType is the kind of device moving the pointer, as Pointer
 // Events' pointerType.

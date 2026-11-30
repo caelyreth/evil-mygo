@@ -3,7 +3,6 @@ package ui
 import (
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/internal/l10n"
@@ -1071,14 +1070,14 @@ func (rt *engine) editCommandOn(s *state, name string) bool {
 }
 
 // accelerator writes a key with modifiers as menus take it, as in
-// "Super+Shift+Z".
+// "Super+Shift+z".
 func accelerator(mods Modifiers, key Key) string {
-	name := keyName(key)
+	name := key.acceleratorName()
 	if name == "" {
 		return ""
 	}
 	var b strings.Builder
-	for _, m := range []struct {
+	for _, m := range [...]struct {
 		mod  Modifiers
 		name string
 	}{{Super, "Super"}, {Ctrl, "Ctrl"}, {Alt, "Alt"}, {Shift, "Shift"}} {
@@ -1089,70 +1088,4 @@ func accelerator(mods Modifiers, key Key) string {
 	}
 	b.WriteString(name)
 	return b.String()
-}
-
-func keyName(k Key) string {
-	switch {
-	case k >= KeyA && k <= KeyZ:
-		return string(rune('a' + k - KeyA))
-	case k >= Key0 && k <= Key9:
-		return string(rune('0' + k - Key0))
-	case k >= KeyF1 && k <= KeyF12:
-		return "F" + strconv.Itoa(int(k-KeyF1)+1)
-	}
-	switch k {
-	case KeyEnter:
-		return "Enter"
-	case KeyEscape:
-		return "Escape"
-	case KeyBackspace:
-		return "Backspace"
-	case KeyTab:
-		return "Tab"
-	case KeySpace:
-		return "Space"
-	case KeyDelete:
-		return "Delete"
-	case KeyInsert:
-		return "Insert"
-	case KeyHome:
-		return "Home"
-	case KeyEnd:
-		return "End"
-	case KeyPageUp:
-		return "PageUp"
-	case KeyPageDown:
-		return "PageDown"
-	case KeyLeft:
-		return "Left"
-	case KeyRight:
-		return "Right"
-	case KeyUp:
-		return "Up"
-	case KeyDown:
-		return "Down"
-	case KeyMinus:
-		return "-"
-	case KeyEqual:
-		return "="
-	case KeyComma:
-		return ","
-	case KeyPeriod:
-		return "."
-	case KeySlash:
-		return "/"
-	case KeySemicolon:
-		return ";"
-	case KeyQuote:
-		return "'"
-	case KeyBracketLeft:
-		return "["
-	case KeyBracketRight:
-		return "]"
-	case KeyBackslash:
-		return "\\"
-	case KeyBackquote:
-		return "`"
-	}
-	return ""
 }

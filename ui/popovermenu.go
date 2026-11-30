@@ -1693,6 +1693,14 @@ func shortcutText(a string) string {
 			key = "↑"
 		case "Down":
 			key = "↓"
+		case "Home":
+			key = "↖"
+		case "End":
+			key = "↘"
+		case "PageUp":
+			key = "⇞"
+		case "PageDown":
+			key = "⇟"
 		}
 		b.WriteString(key)
 		return b.String()
