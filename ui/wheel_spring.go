@@ -6,25 +6,15 @@ import (
 )
 
 const (
-	// A wheel's notches ride a unit mass on a critically damped spring,
-	// in DIPs a second squared per DIP: a new run of notches begins on the
-	// softer begin spring, notches in a run take the regular one, and a
-	// wheel slowing down the slow one, so the motion lands softly.
-	wheelSpringBegin    = float32(600)
-	wheelSpringRegular  = float32(650)
-	wheelSpringSlowdown = float32(250)
-	// wheelNewGesture is the quiet that begins a new run, and
-	// wheelSlowdownMin and wheelSlowdownRatio tell a wheel slowing down: a
-	// gap of at least the minimum, and at least the ratio of the one
-	// before it.
-	wheelNewGesture    = 100 * time.Millisecond
-	wheelSlowdownMin   = 25 * time.Millisecond
-	wheelSlowdownRatio = 2
-	// wheelStart is how fast a notch sets off, as a part of the speed at
-	// which the spring would just reach where it goes without passing it:
-	// at once, so the content answers the wheel, yet not so fast that a
-	// run of notches pulses.
-	wheelStart = float32(0.5)
+	// A wheel's notches ride an overdamped spring of two time constants.
+	// wheelSlow is its slow one: a notch sets off on it alone, so the
+	// content goes toward where the notches take it at a speed that is
+	// that distance over wheelSlow, and slows as a glide does, by the
+	// same part of itself in each moment, rather than braking into place.
+	// wheelTake is its quick one, by which speed brought from elsewhere,
+	// as a pull's return at an edge, joins the glide.
+	wheelSlow = 100 * time.Millisecond
+	wheelTake = 25 * time.Millisecond
 	// The spring rests where the eye can no longer tell.
 	wheelSettle = float32(0.25)
 	wheelStill  = float32(8)
@@ -32,23 +22,20 @@ const (
 
 // WheelSpring carries one axis of a mouse wheel's notches to what they
 // scroll, a frame at a time, so a notch does not jump its whole distance
-// at once: each sets off at once and lands softly, and a run of them reads
-// as one motion. A notch turned the other way drops the travel still to
-// come, so the wheel answers at once. Scroll containers glide their
+// at once: each sets off at once and glides to rest, and a run of them
+// reads as one motion. A notch turned the other way drops the travel still
+// to come, so the wheel answers at once. Scroll containers glide their
 // notches on it; a view that owns its offset can too, taking what Step
 // hands over each frame.
 type WheelSpring struct {
 	// position is how far the spring has come, and to how far it goes,
-	// velocity how fast, in DIPs a second, spring how stiffly, and
-	// updated when it was last stepped.
-	position, to, velocity, spring float32
-	updated                        time.Time
-	moving                         bool
-	// lastTurn and lastGap time the wheel's cadence, for its spring, and
-	// turns counts its notches.
+	// velocity how fast, in DIPs a second, and updated when it was last
+	// stepped.
+	position, to, velocity float32
+	updated                time.Time
+	moving                 bool
+	// lastTurn is when the wheel last turned.
 	lastTurn time.Time
-	lastGap  time.Duration
-	turns    int
 }
 
 // Turn adds a notch of delta at now.
@@ -59,7 +46,7 @@ func (w *WheelSpring) Turn(delta float32, now time.Time) {
 	if !w.moving {
 		w.position, w.velocity, w.updated = w.to, 0, now
 	}
-	w.spring = w.cadence(now)
+	w.lastTurn = now
 	if remaining := w.to - w.position; remaining*delta < 0 {
 		// Turned back: the travel still to come the old way stops where
 		// the content is, and the notch goes on from there.
@@ -67,8 +54,10 @@ func (w *WheelSpring) Turn(delta float32, now time.Time) {
 	} else {
 		w.to += delta
 	}
-	if start := wheelStart * w.omega() * (w.to - w.position); w.velocity*sign32(start) < abs32(start) {
-		w.velocity = start
+	// It sets off at once on the glide, or keeps the speed it has if
+	// that is more.
+	if glide := (w.to - w.position) / seconds32(wheelSlow); w.velocity*sign32(glide) < abs32(glide) {
+		w.velocity = glide
 	}
 	w.limit()
 	w.moving = w.to != w.position || w.velocity != 0
@@ -99,21 +88,16 @@ func (w *WheelSpring) Step(now time.Time) (float32, bool) {
 		return 0, true
 	}
 	w.updated = now
-	seconds := float32(dt.Seconds())
-	omega := w.omega()
-	x := w.position - w.to
-	v := w.velocity
-	if x == 0 {
-		v = 0
-	} else if bound := omega * abs32(x); abs32(v) > bound {
-		v = sign32(v) * bound
-	}
-	// Critically damped, solved exactly over dt: the spring comes to
-	// where it goes without passing it.
-	carry := v + omega*x
-	decay := float32(math.Exp(float64(-omega * seconds)))
-	next := w.to + (x+carry*seconds)*decay
-	w.velocity = (v - omega*carry*seconds) * decay
+	// Overdamped, solved exactly over dt as its two decays: what goes at
+	// the glide's speed stays on the slow one, the rest dies on the quick.
+	t := float64(dt.Seconds())
+	slow, quick := -1/wheelSlow.Seconds(), -1/wheelTake.Seconds()
+	x, v := float64(w.position-w.to), float64(w.velocity)
+	b := (v - slow*x) / (quick - slow)
+	a := x - b
+	es, eq := math.Exp(slow*t), math.Exp(quick*t)
+	next := w.to + float32(a*es+b*eq)
+	w.velocity = float32(slow*a*es + quick*b*eq)
 	delta := next - w.position
 	w.position = next
 	if abs32(w.to-w.position) <= wheelSettle && abs32(w.velocity) <= wheelStill {
@@ -158,29 +142,14 @@ func (w *WheelSpring) Quiet(now time.Time) time.Duration {
 // travel go.
 func (w *WheelSpring) Cancel() { *w = WheelSpring{} }
 
-// cadence picks the spring for a notch at now after the wheel's last
-// turns.
-func (w *WheelSpring) cadence(now time.Time) float32 {
-	gap := w.Quiet(now)
-	spring := wheelSpringRegular
-	switch {
-	case w.turns == 0 || gap >= wheelNewGesture:
-		spring = wheelSpringBegin
-	case w.lastGap > 0 && gap >= wheelSlowdownMin && gap >= w.lastGap*wheelSlowdownRatio:
-		spring = wheelSpringSlowdown
-	}
-	w.lastTurn, w.lastGap, w.turns = now, gap, w.turns+1
-	return spring
-}
-
-func (w *WheelSpring) omega() float32 { return float32(math.Sqrt(float64(w.spring))) }
-
 // limit keeps the spring no faster than reaching where it goes without
-// passing it allows.
+// passing it allows: the quick decay's speed over what is left.
 func (w *WheelSpring) limit() {
-	bound := w.omega() * abs32(w.to-w.position)
+	bound := abs32(w.to-w.position) / seconds32(wheelTake)
 	w.velocity = max(-bound, min(w.velocity, bound))
 }
+
+func seconds32(d time.Duration) float32 { return float32(d.Seconds()) }
 
 func sign32(v float32) float32 {
 	switch {
