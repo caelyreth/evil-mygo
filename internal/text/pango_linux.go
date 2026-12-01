@@ -61,7 +61,12 @@ const (
 	cairoHintStyleSlight       = 2
 	cairoHintStyleMedium       = 3
 	cairoHintStyleFull         = 4
+	cairoHintMetricsOff        = 1
 	cairoHintMetricsOn         = 2
+	cairoPathMoveTo            = 0
+	cairoPathLineTo            = 1
+	cairoPathCurveTo           = 2
+	cairoPathClosePath         = 3
 	cairoStatusSuccess         = 0
 	fcResultMatch              = 0
 	fcMatchPattern             = 0
@@ -112,6 +117,14 @@ type (
 	}
 	cairoTextExtents struct {
 		xBearing, yBearing, width, height, xAdvance, yAdvance float64
+	}
+	cairoPath struct {
+		status  int32
+		data    *cairoPathData
+		numData int32
+	}
+	cairoPathData struct {
+		x, y float64
 	}
 	pangoRectangle struct{ x, y, width, height int32 }
 	fcFontSet      struct {
@@ -211,6 +224,10 @@ var pangoLib struct {
 	cairoSetScaledFont        func(cr, font uintptr)
 	cairoSetSourceRGBA        func(cr uintptr, r, g, b, a float64)
 	cairoShowGlyphs           func(cr uintptr, glyphs *cairoGlyph, n int32)
+	cairoNewPath              func(cr uintptr)
+	cairoGlyphPath            func(cr uintptr, glyphs *cairoGlyph, n int32)
+	cairoCopyPath             func(cr uintptr) *cairoPath
+	cairoPathDestroy          func(path *cairoPath)
 	cairoVersion              func() int32
 	fcConfigGetCurrent        func() uintptr
 	fcConfigAppFontAddFile    func(config uintptr, file string) int32
@@ -353,6 +370,10 @@ func loadPango() error {
 	bind(cairo, &l.cairoSetScaledFont, "cairo_set_scaled_font")
 	bind(cairo, &l.cairoSetSourceRGBA, "cairo_set_source_rgba")
 	bind(cairo, &l.cairoShowGlyphs, "cairo_show_glyphs")
+	bind(cairo, &l.cairoNewPath, "cairo_new_path")
+	bind(cairo, &l.cairoGlyphPath, "cairo_glyph_path")
+	bind(cairo, &l.cairoCopyPath, "cairo_copy_path")
+	bind(cairo, &l.cairoPathDestroy, "cairo_path_destroy")
 	bind(cairo, &l.cairoVersion, "cairo_version")
 	if len(missing) > 0 {
 		return fmt.Errorf("Pango or cairo lacks %s", strings.Join(missing, ", "))
