@@ -99,7 +99,8 @@ func (b *Builder) planCull(s *scene.Scene) {
 	if cap(b.plan) < n {
 		b.plan = make([]cullInfo, n)
 	}
-	plan := b.plan[:n]
+	b.plan = b.plan[:n]
+	plan := b.plan
 	clear(plan)
 
 	// Forwards: what each op can change, and what it certainly covers,
