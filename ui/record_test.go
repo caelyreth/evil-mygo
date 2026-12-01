@@ -31,7 +31,7 @@ func TestRecordKeepsFillsAndGlyphs(t *testing.T) {
 	if fills == 0 || glyphs != 4 || text != "Tide" {
 		t.Fatalf("fills %d, glyphs %d spelling %q", fills, glyphs, text)
 	}
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 		if p := d.Outline(glyph.Font, glyph.ID); p == nil || glyph.Font.Size() <= 0 {
 			t.Fatal("a glyph has no outline")
 		}
