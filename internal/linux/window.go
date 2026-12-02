@@ -164,10 +164,12 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	} else if overlayWindow(o) {
 		w.initOverlay()
 	}
-	if o.Center {
-		gtkWindowSetPosition(w.win, 1) // GTK_WIN_POS_CENTER
-	} else {
-		gtkWindowMove(w.win, int32(o.X), int32(o.Y))
+	if o.Flyout == nil || o.Flyout.Tray != nil {
+		if o.Center {
+			gtkWindowSetPosition(w.win, 1) // GTK_WIN_POS_CENTER
+		} else {
+			gtkWindowMove(w.win, int32(o.X), int32(o.Y))
+		}
 	}
 	gtkWindowSetResizable(w.win, o.Resizable)
 	gtkWindowSetDeletable(w.win, o.Closable)
@@ -777,7 +779,7 @@ func (w *window) applyInputShape(draw bool) {
 		return
 	}
 	loadInputRegion() // binds the GDK and cairo region functions
-	loadSurface()  // and gtk_widget_queue_draw, for a window without native UI
+	loadSurface()     // and gtk_widget_queue_draw, for a window without native UI
 	switch {
 	case w.ignoreMouse:
 		region := cairoRegionCreateRectangle(&gdkRectangle{})
@@ -1045,7 +1047,7 @@ func (w *window) Close() {
 // Signal handlers. data carries the window id.
 var (
 	cbDeleteEvent, cbDestroy, cbFocusIn, cbFocusOut, cbConfigure, cbWindowState ptr
-	cbButtonPress, cbMotion, cbControlsAllocated, cbDecorationLayout          ptr
+	cbButtonPress, cbMotion, cbControlsAllocated, cbDecorationLayout            ptr
 	cbActivationResize, cbCloseLater, cbHideLater                               ptr
 	cbWindowRealize, cbWindowMap, cbWindowAllocated                             ptr
 )
