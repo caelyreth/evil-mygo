@@ -253,3 +253,36 @@ func TestTrayDark(t *testing.T) {
 		t.Errorf("turned light: Dark %v, told %d times after off", tray.Dark(), told)
 	}
 }
+
+// TestNestedFlyoutOptions keeps nested flyouts (such as submenus) anchored to
+// their parent flyout rather than receiving overFlyout initial X/Y coordinates,
+// which on Wayland would cause GTK's first move_resize to overwrite
+// gdk_window_move_to_rect.
+func TestNestedFlyoutOptions(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{X: 100, Y: 100, Width: 800, Height: 600})
+	menu, mw := testFlyout(t, FlyoutOptions{
+		Parent:    parent,
+		Anchor:    Rectangle{X: 200, Y: 100},
+		Placement: PlacementBottomStart,
+		Width:     200,
+		Height:    240,
+		Focusable: true,
+	})
+	sub, sw := testFlyout(t, FlyoutOptions{
+		Parent:    menu,
+		Anchor:    Rectangle{X: 5, Y: 140, Width: 190, Height: 34},
+		Placement: PlacementRightStart,
+		Width:     160,
+		Height:    220,
+		Focusable: true,
+	})
+	if sw.Opts.Parent != platform.Window(mw) {
+		t.Fatalf("nested flyout parent = %v, want %v", sw.Opts.Parent, mw)
+	}
+	if sw.Opts.X != 0 || sw.Opts.Y != 0 || sw.Opts.Center {
+		t.Fatalf("nested flyout initial position = (%d, %d) center=%v; want (0, 0) center=false", sw.Opts.X, sw.Opts.Y, sw.Opts.Center)
+	}
+	if got, want := sub.Bounds(), (Rectangle{X: 300 + 5 + 190, Y: 200 + 140, Width: 160, Height: 220}); got != want {
+		t.Fatalf("nested flyout bounds = %+v, want %+v", got, want)
+	}
+}

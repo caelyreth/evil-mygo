@@ -499,6 +499,9 @@ func newWindow(opts WindowOptions, bg, tint *background, flyout *flyoutOptions) 
 		w.fit = flyout.fit
 	}
 	w.hiddenTitleBar = !opts.Frameless && (opts.TitleBarStyle == TitleBarHidden || opts.TitleBarStyle == TitleBarHiddenInset)
+	if flyout != nil {
+		w.flyout = flyout.flyout
+	}
 	popts := w.platformOptions(&opts)
 	popts.BackgroundColor = w.backgroundColor()
 	popts.Surface = opts.Content != nil
@@ -508,7 +511,6 @@ func newWindow(opts WindowOptions, bg, tint *background, flyout *flyoutOptions) 
 		w.background = nil
 	}
 	if flyout != nil {
-		w.flyout = flyout.flyout
 		if t := flyout.tray; t != nil {
 			if t.native == nil {
 				panic("mygo: NewFlyout: the tray was destroyed")
@@ -569,7 +571,7 @@ func newWindow(opts WindowOptions, bg, tint *background, flyout *flyoutOptions) 
 }
 
 func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
-	x, y, center := o.X, o.Y, o.X == 0 && o.Y == 0
+	x, y, center := o.X, o.Y, o.X == 0 && o.Y == 0 && w.flyout == nil
 	if o.Position != nil {
 		x, y, center = o.Position.X, o.Position.Y, false
 	}
