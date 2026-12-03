@@ -224,6 +224,53 @@ func TestIncrementalBuildMatchesFull(t *testing.T) {
 	assertMatch("shrink-to-1-caret", &inc, &ref, s4, true)
 }
 
+func TestIncrementalBuildAfterCullPlanRegrows(t *testing.T) {
+	fill := func(x float32, alpha uint8) scene.Op {
+		return scene.Op{
+			Kind: scene.OpFill, Rect: scene.Rect{X: x, W: 50, H: 50},
+			Color: scene.Color{R: 100, A: alpha},
+		}
+	}
+	ops := []scene.Op{
+		fill(0, 255),
+		{Kind: scene.OpHole, Rect: scene.Rect{X: 60, W: 50, H: 50}},
+		fill(120, 128),
+		fill(180, 128), fill(240, 128), fill(300, 128),
+	}
+	frame := scene.Scene{Width: 400, Height: 100, ID: 1, Ops: ops}
+	b := Builder{}
+	b.Build(&frame, nil)
+
+	// Shrink the plan without releasing its backing array.
+	frame.ID, frame.Ops = 2, ops[:3]
+	frame.Partial = scene.PartEdit{BaseID: 1, OpStart: 3, OldOpEnd: len(ops), NewOpEnd: 3}
+	b.Build(&frame, nil)
+	if cut, _ := b.IncrementalCut(); cut == 0 {
+		t.Fatal("shrink should use the incremental path")
+	}
+
+	// A full rebuild grows the plan within its existing capacity.
+	frame.ID, frame.Ops, frame.Partial = 3, ops, scene.PartEdit{}
+	b.Build(&frame, nil)
+
+	// The next partial edit reads the regrown portion of the plan.
+	frame.ID = 4
+	frame.Ops = slices.Clone(ops)
+	frame.Ops[4].Color.A = 64
+	frame.Partial = scene.PartEdit{BaseID: 3, OpStart: 4, OldOpEnd: 5, NewOpEnd: 5}
+	b.Build(&frame, nil)
+	if cut, _ := b.IncrementalCut(); cut == 0 {
+		t.Fatal("edit should use the incremental path")
+	}
+
+	full := Builder{}
+	frame.Partial = scene.PartEdit{}
+	full.Build(&frame, nil)
+	if !slices.Equal(b.Instances, full.Instances) || !reflect.DeepEqual(b.Batches, full.Batches) {
+		t.Fatal("incremental geometry differs from a full build")
+	}
+}
+
 func TestPartCompactMatchesWhole(t *testing.T) {
 	atlas := scene.NewAtlas(1, 512, 512)
 	mx, my, _ := atlas.Alloc(8, 12)
